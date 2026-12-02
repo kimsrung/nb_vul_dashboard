@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Server, Bug, RefreshCw, Wrench, Package, Trash2, AlertTriangle,
   X, ArrowUpDown, ArrowUp, ArrowDown, Search, RotateCw,
-  UserCheck, Pencil, Users
+  UserCheck, Pencil, Users, Download
 } from 'lucide-react';
 import { AssetDetail, DetectionItem, SoftwareItem, OwnerOption, apiClient } from '../api/client';
 import { SeverityPills } from '../components/common/SeverityPills';
@@ -179,6 +179,13 @@ export const AssetDetailPage: React.FC<AssetDetailPageProps> = ({ assetId: propA
     }
   }, [assetId, canAssignOwner]);
 
+  const handleDownloadReport = async () => {
+    if (!asset) return;
+    // Lazy-load jsPDF so it stays out of the initial bundle
+    const { downloadAssetReportPdf } = await import('../utils/assetReportPdf');
+    downloadAssetReportPdf(asset);
+  };
+
   const handleOpenRemediation = (detection: DetectionItem) => {
     setSelectedDetection(detection);
     setIsDrawerOpen(true);
@@ -232,6 +239,13 @@ export const AssetDetailPage: React.FC<AssetDetailPageProps> = ({ assetId: propA
               <Pencil className="w-3.5 h-3.5" /> Edit Contact & Owner
             </button>
           )}
+          <button
+            onClick={handleDownloadReport}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold transition-colors cursor-pointer"
+            title="Download PDF report with summary and reduced findings table"
+          >
+            <Download className="w-3.5 h-3.5" /> Download Report
+          </button>
           {isAdmin && (
             <button
               onClick={() => {
