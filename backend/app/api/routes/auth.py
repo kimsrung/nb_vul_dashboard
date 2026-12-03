@@ -7,7 +7,7 @@ from app.core.database import get_db
 from app.core.security import verify_password, hash_password, create_access_token, login_limiter
 from app.models.user import User
 from app.models.asset import Asset
-from app.schemas.auth import LoginRequest, Token, UserResponse, UserCreate, UserUpdate
+from app.schemas.auth import LoginRequest, Token, UserResponse, UserCreate, UserUpdate, ChangePasswordRequest
 from app.api.deps import get_current_user, require_admin, require_analyst_or_admin
 from app.services.audit_service import AuditService
 
@@ -58,6 +58,53 @@ async def login(login_data: LoginRequest, request: Request, db: AsyncSession = D
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_profile(current_user: User = Depends(get_current_user)):
     return current_user
+
+
+@router.post("/change-password")
+async def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Allow any authenticated user (admin, analyst, owner, viewer) to change their own password."""
+    if not verify_password(payload.current_password, current_user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+
+    new_password = payload.new_password.strip()
+    if len(new_password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be at least 6 characters",
+        )
+    if new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from the current password",
+        )
+
+    current_user.hashed_password = hash_password(new_password)
+
+    await AuditService.log_event(
+        db=db,
+        action="CHANGE_PASSWORD",
+        target_type="User",
+        target_id=str(current_user.id),
+        target_name=f"{current_user.username} ({current_user.email})",
+        actor=current_user,
+        request=request,
+        details={
+            "user_id": current_user.id,
+            "username": current_user.username,
+            "note": "Self-service password change",
+        },
+    )
+
+    await db.commit()
+    return {"success": True, "message": "Password updated successfully"}
 
 
 @router.get("/owners", response_model=List[UserResponse])

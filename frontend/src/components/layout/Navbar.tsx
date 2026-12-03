@@ -1,7 +1,8 @@
-import React from 'react';
-import { Shield, User, LogOut, PanelLeftClose, PanelLeftOpen, Sun, Moon } from 'lucide-react';
+import React, { useState } from 'react';
+import { Shield, User, LogOut, PanelLeftClose, PanelLeftOpen, Sun, Moon, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
+import { ChangePasswordModal } from './ChangePasswordModal';
 
 interface NavbarProps {
   onSyncTriggered?: () => void;
@@ -16,6 +17,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const { username, role, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const [showChangePassword, setShowChangePassword] = useState(false);
 
   return (
     <header className="h-16 shrink-0 border-b border-surfaceBorder bg-surface/90 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between sticky top-0 z-40 select-none">
@@ -87,6 +89,14 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </div>
           <button
+            onClick={() => setShowChangePassword(true)}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-slate-800 transition-colors ml-1 shrink-0 cursor-pointer"
+            title="Change password"
+            aria-label="Change password"
+          >
+            <KeyRound className="w-4 h-4 shrink-0" />
+          </button>
+          <button
             onClick={logout}
             className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors ml-1 shrink-0 cursor-pointer"
             title="Log out"
@@ -95,6 +105,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
         </div>
       </div>
+
+      <ChangePasswordModal
+        isOpen={showChangePassword}
+        onClose={() => setShowChangePassword(false)}
+      />
     </header>
   );
 };
