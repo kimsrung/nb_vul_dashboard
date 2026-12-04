@@ -4,7 +4,8 @@ import {
   Bell, CheckCircle2, Send, RefreshCw, RotateCw, ShieldAlert,
   Search, Server, Zap, Calendar, Terminal,
   Check, Copy, AlertTriangle, ExternalLink,
-  ArrowUpDown, ArrowUp, ArrowDown, X, CheckCircle, Radio, ShieldCheck, Target
+  ArrowUpDown, ArrowUp, ArrowDown, X, CheckCircle, Radio, ShieldCheck, Target,
+  Download
 } from 'lucide-react';
 import { AlertItem, PaginatedAlertsResponse, apiClient } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -56,25 +57,34 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
   // Status updating state in table or drawer
   const [updatingAlertId, setUpdatingAlertId] = useState<number | null>(null);
 
+  // PDF report download state
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
+
+  /** Builds the /alerts query params from the current filters and pagination. */
+  const buildAlertParams = (forPage: number, forPageSize: number): Record<string, unknown> => {
+    const params: Record<string, unknown> = {
+      page: forPage,
+      page_size: forPageSize,
+      sort_by: sortBy,
+      sort_order: sortOrder,
+    };
+    if (statusFilter === 'active') params.is_resolved = false;
+    if (statusFilter === 'resolved') params.is_resolved = true;
+    if (statusFilter !== 'active' && statusFilter !== 'resolved' && statusFilter !== 'all') {
+      params.status = statusFilter;
+    }
+    if (severityFilter) params.severity = severityFilter;
+    if (matchTypeFilter) params.match_type = matchTypeFilter;
+    if (search.trim()) params.search = search.trim();
+    return params;
+  };
+
   const fetchAlerts = async () => {
     setIsLoading(true);
     try {
-      const params: any = {
-        page,
-        page_size: pageSize,
-        sort_by: sortBy,
-        sort_order: sortOrder,
-      };
-      if (statusFilter === 'active') params.is_resolved = false;
-      if (statusFilter === 'resolved') params.is_resolved = true;
-      if (statusFilter !== 'active' && statusFilter !== 'resolved' && statusFilter !== 'all') {
-        params.status = statusFilter;
-      }
-      if (severityFilter) params.severity = severityFilter;
-      if (matchTypeFilter) params.match_type = matchTypeFilter;
-      if (search.trim()) params.search = search.trim();
-
-      const res = await apiClient.get<PaginatedAlertsResponse>('/alerts', { params });
+      const res = await apiClient.get<PaginatedAlertsResponse>('/alerts', {
+        params: buildAlertParams(page, pageSize),
+      });
       setAlerts(res.data.items);
       setTotal(res.data.total);
       setTotalPages(res.data.total_pages);
@@ -97,6 +107,70 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
     e.preventDefault();
     setPage(1);
     fetchAlerts();
+  };
+
+  /** Human-readable descriptions of the active filters for the PDF header. */
+  const buildFilterSummary = (): string[] => {
+    const parts: string[] = [
+      `Status: ${
+        statusFilter === 'active' ? 'Active' : statusFilter === 'resolved' ? 'Remediated' : 'All'
+      }`,
+    ];
+    parts.push(`Severity: ${severityFilter || 'All'}`);
+    parts.push(
+      `Detection Type: ${
+        matchTypeFilter === 'QUALYS_CONFIRMED'
+          ? 'Qualys Confirmed'
+          : matchTypeFilter === 'INVENTORY_PROACTIVE'
+          ? 'Proactive Pre-Scan'
+          : 'All'
+      }`
+    );
+    if (search.trim()) parts.push(`Search: "${search.trim()}"`);
+    parts.push(`Sort: ${sortBy} (${sortOrder})`);
+    return parts;
+  };
+
+  /**
+   * Downloads a printable PDF of ALL alerts matching the current filters
+   * (not just the visible page), so the report matches what the user filtered.
+   */
+  const handleDownloadReport = async () => {
+    if (isDownloading) return;
+    setIsDownloading(true);
+    try {
+      const matchingAlerts: AlertItem[] = [];
+      const maxPages = 50; // backend caps page_size at 100 → up to 5,000 alerts
+      let currentPage = 1;
+      let totalPages = 1;
+
+      do {
+        const res = await apiClient.get<PaginatedAlertsResponse>('/alerts', {
+          params: buildAlertParams(currentPage, 100),
+        });
+        matchingAlerts.push(...res.data.items);
+        totalPages = res.data.total_pages;
+        currentPage += 1;
+      } while (currentPage <= totalPages && currentPage <= maxPages);
+
+      // Lazy-load jsPDF so it stays out of the initial bundle
+      const { downloadAlertReportPdf } = await import('../utils/alertReportPdf');
+      downloadAlertReportPdf(matchingAlerts, {
+        filters: buildFilterSummary(),
+        metrics: {
+          total,
+          critCount,
+          highCount,
+          activeCount,
+          exposedServersCount,
+        },
+      });
+    } catch (err) {
+      console.error('Failed to generate threat alert report', err);
+      alert('Failed to generate the threat alert report PDF. Please try again.');
+    } finally {
+      setIsDownloading(false);
+    }
   };
 
   const handleSort = (field: string) => {
@@ -202,6 +276,15 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-center shrink-0 relative flex-nowrap">
+          <button
+            onClick={handleDownloadReport}
+            disabled={isDownloading || isLoading}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+            title="Download a printable PDF of all alerts matching the current filters"
+          >
+            <Download className={`w-3.5 h-3.5 ${isDownloading ? 'animate-bounce' : ''} shrink-0`} />
+            <span className="whitespace-nowrap">{isDownloading ? 'Preparing...' : 'Download'}</span>
+          </button>
           <button
             onClick={() => fetchAlerts()}
             disabled={isLoading}
