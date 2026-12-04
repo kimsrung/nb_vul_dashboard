@@ -176,12 +176,15 @@ export const buildAlertReportPdf = (alerts: AlertItem[], options: AlertReportOpt
     headStyles: { fillColor: [15, 23, 42], textColor: [226, 232, 240], fontStyle: 'bold', fontSize: 7.5 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
-      0: { cellWidth: 24, fontStyle: 'bold' },
+      // 28mm keeps full CVE IDs (e.g. CVE-2024-6387) on one line at 8pt bold
+      0: { cellWidth: 28, fontStyle: 'bold' },
       1: { cellWidth: 18 },
-      2: { cellWidth: 26 },
+      // 28mm keeps "YYYY-MM-DD HH:mm" on one line
+      2: { cellWidth: 28 },
       3: { cellWidth: 'auto' },
-      4: { cellWidth: 38, fontSize: 7 },
-      5: { cellWidth: 24 },
+      // Narrowed so the Threat & Product column gets more room
+      4: { cellWidth: 28, fontSize: 7 },
+      5: { cellWidth: 20, fontSize: 7, cellPadding: 1.5 },
     },
     columns: [
       { header: 'CVE ID', dataKey: 'cve' },

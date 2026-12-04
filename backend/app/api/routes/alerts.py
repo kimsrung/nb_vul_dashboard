@@ -3,7 +3,7 @@ import logging
 from typing import Optional
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -29,6 +29,45 @@ from app.services.mitre_service import MitreService
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/alerts", tags=["Alerts"])
+
+
+def _filter_alerts_by_asset(alerts: list, asset_id: int) -> list:
+    """Keep only assessments whose JSON report lists the given asset as affected."""
+    return [
+        a
+        for a in alerts
+        if any(
+            s.get("asset_id") == asset_id
+            for s in (a.assessment_report or {}).get("affected_assets", [])
+        )
+    ]
+
+
+def _sort_alerts(alerts: list, sort_by: Optional[str], sort_order: Optional[str]) -> list:
+    """Sort assessments in memory with the same semantics as the SQL path.
+
+    Secondary tiebreak is id desc to match ``order_by(order_expr, id.desc())``.
+    """
+    reverse = (sort_order or "desc").lower() == "desc"
+    alerts.sort(key=lambda x: x.id, reverse=True)
+    if sort_by == "severity":
+        rank = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1}
+        alerts.sort(key=lambda x: rank.get(x.severity, 0), reverse=reverse)
+    elif sort_by == "affected_assets_count":
+        alerts.sort(key=lambda x: x.affected_assets_count, reverse=reverse)
+    elif sort_by == "cve_id":
+        alerts.sort(key=lambda x: (x.cve_id or "").lower(), reverse=reverse)
+    elif sort_by == "id":
+        alerts.sort(key=lambda x: x.id, reverse=reverse)
+    elif sort_by == "title":
+        alerts.sort(key=lambda x: (x.title or "").lower(), reverse=reverse)
+    elif sort_by == "match_type":
+        alerts.sort(key=lambda x: (x.match_type or "").lower(), reverse=reverse)
+    elif sort_by == "status":
+        alerts.sort(key=lambda x: (x.status or "").lower(), reverse=reverse)
+    else:
+        alerts.sort(key=lambda x: x.created_at, reverse=reverse)
+    return alerts
 
 
 def _map_assessment_to_alert(a: MispCveAssessment) -> AlertItem:
@@ -99,6 +138,7 @@ async def list_alerts(
     is_resolved: Optional[bool] = Query(None, description="Filter by resolved status"),
     severity: Optional[str] = Query(None, description="Filter by severity (Critical, High, Medium, Low)"),
     match_type: Optional[str] = Query(None, description="Filter by match type (QUALYS_CONFIRMED, INVENTORY_PROACTIVE)"),
+    asset_id: Optional[int] = Query(None, description="Filter by affected asset/server ID"),
     search: Optional[str] = Query(None, description="Search by CVE ID, title, product, or server name"),
     sort_by: Optional[str] = Query("created_at", description="Sort by created_at, severity, affected_assets_count, cve_id"),
     sort_order: Optional[str] = Query("desc", description="Sort direction (asc, desc)"),
@@ -145,6 +185,8 @@ async def list_alerts(
         # Filter assessments in memory by owned asset IDs
         all_matches_res = await db.execute(base_query)
         all_matches = all_matches_res.scalars().all()
+        if asset_id is not None:
+            all_matches = _filter_alerts_by_asset(all_matches, asset_id)
         scoped_matches = []
         for adv in all_matches:
             adv_asset_ids = [a.get("asset_id") for a in (adv.assessment_report or {}).get("affected_assets", [])]
@@ -164,24 +206,7 @@ async def list_alerts(
                     exposed_servers_set.add(aid)
 
         # Sort
-        reverse = (sort_order or "desc").lower() == "desc"
-        if sort_by == "severity":
-            rank = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1}
-            scoped_matches.sort(key=lambda x: rank.get(x.severity, 0), reverse=reverse)
-        elif sort_by == "affected_assets_count":
-            scoped_matches.sort(key=lambda x: x.affected_assets_count, reverse=reverse)
-        elif sort_by == "cve_id":
-            scoped_matches.sort(key=lambda x: x.cve_id.lower(), reverse=reverse)
-        elif sort_by == "id":
-            scoped_matches.sort(key=lambda x: x.id, reverse=reverse)
-        elif sort_by == "title":
-            scoped_matches.sort(key=lambda x: (x.title or "").lower(), reverse=reverse)
-        elif sort_by == "match_type":
-            scoped_matches.sort(key=lambda x: (x.match_type or "").lower(), reverse=reverse)
-        elif sort_by == "status":
-            scoped_matches.sort(key=lambda x: (x.status or "").lower(), reverse=reverse)
-        else:
-            scoped_matches.sort(key=lambda x: x.created_at, reverse=reverse)
+        _sort_alerts(scoped_matches, sort_by, sort_order)
 
         skip = (page - 1) * page_size
         paged_items = scoped_matches[skip : skip + page_size]
@@ -200,13 +225,13 @@ async def list_alerts(
         )
 
     # General / Admin / Analyst access
-    count_query = select(func.count()).select_from(base_query.subquery())
-    total_res = await db.execute(count_query)
-    total = total_res.scalar() or 0
-
-    # Summary metrics across all matching
+    # Summary metrics across all matching (optionally narrowed to one affected asset)
     all_advs_res = await db.execute(base_query)
     all_advs = all_advs_res.scalars().all()
+    if asset_id is not None:
+        all_advs = _filter_alerts_by_asset(all_advs, asset_id)
+    total = len(all_advs)
+
     crit_cnt = sum(1 for a in all_advs if a.severity == "Critical")
     high_cnt = sum(1 for a in all_advs if a.severity == "High")
     active_cnt = sum(1 for a in all_advs if a.status not in ("Remediated", "Resolved"))
@@ -217,29 +242,12 @@ async def list_alerts(
             if aid:
                 exposed_servers_set.add(aid)
 
-    # Sort
-    order_col = MispCveAssessment.created_at
-    if sort_by == "affected_assets_count":
-        order_col = MispCveAssessment.affected_assets_count
-    elif sort_by == "cve_id":
-        order_col = MispCveAssessment.cve_id
-    elif sort_by == "title":
-        order_col = MispCveAssessment.title
-    elif sort_by == "id":
-        order_col = MispCveAssessment.id
-    elif sort_by == "severity":
-        order_col = MispCveAssessment.severity
-    elif sort_by == "match_type":
-        order_col = MispCveAssessment.match_type
-    elif sort_by == "status":
-        order_col = MispCveAssessment.status
-
-    order_expr = order_col.asc() if (sort_order or "").lower() == "asc" else order_col.desc()
+    # Sort & paginate in memory: all matching rows are already loaded above for
+    # metrics, and the optional asset_id filter lives in the JSON report so it
+    # cannot be expressed in the SQL paging query.
+    _sort_alerts(all_advs, sort_by, sort_order)
     skip = (page - 1) * page_size
-    paged_query = base_query.order_by(order_expr, MispCveAssessment.id.desc()).offset(skip).limit(page_size)
-
-    res = await db.execute(paged_query)
-    items = res.scalars().all()
+    items = all_advs[skip : skip + page_size]
     total_pages = max(1, math.ceil(total / page_size))
 
     return PaginatedAlertsResponse(

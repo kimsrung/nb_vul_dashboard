@@ -7,7 +7,7 @@ import {
   ArrowUpDown, ArrowUp, ArrowDown, X, CheckCircle, Radio, ShieldCheck, Target,
   Download
 } from 'lucide-react';
-import { AlertItem, PaginatedAlertsResponse, apiClient } from '../api/client';
+import { AlertItem, AssetListItem, PaginatedAlertsResponse, PaginatedAssetsResponse, apiClient } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { TablePagination } from '../components/common/TablePagination';
 import { formatDateTimeYMD } from '../utils/date';
@@ -36,6 +36,8 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
   const [statusFilter, setStatusFilter] = useState<string>('active');
   const [severityFilter, setSeverityFilter] = useState<string>('');
   const [matchTypeFilter, setMatchTypeFilter] = useState<string>('');
+  const [assetFilter, setAssetFilter] = useState<string>('');
+  const [assetOptions, setAssetOptions] = useState<AssetListItem[]>([]);
   const [sortBy, setSortBy] = useState<string>('created_at');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
@@ -75,6 +77,7 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
     }
     if (severityFilter) params.severity = severityFilter;
     if (matchTypeFilter) params.match_type = matchTypeFilter;
+    if (assetFilter) params.asset_id = Number(assetFilter);
     if (search.trim()) params.search = search.trim();
     return params;
   };
@@ -101,7 +104,36 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
 
   useEffect(() => {
     fetchAlerts();
-  }, [page, pageSize, statusFilter, severityFilter, matchTypeFilter, sortBy, sortOrder]);
+  }, [page, pageSize, statusFilter, severityFilter, matchTypeFilter, assetFilter, sortBy, sortOrder]);
+
+  /** Loads the server inventory once so the Affected Server filter can offer a dropdown. */
+  useEffect(() => {
+    const fetchAssetOptions = async () => {
+      try {
+        const items: AssetListItem[] = [];
+        const maxPages = 10; // up to 1,000 servers
+        let currentPage = 1;
+        let totalPages = 1;
+        do {
+          const res = await apiClient.get<PaginatedAssetsResponse>('/assets', {
+            params: {
+              page: currentPage,
+              page_size: 100,
+              sort_by: 'server_name',
+              sort_order: 'asc',
+            },
+          });
+          items.push(...res.data.items);
+          totalPages = res.data.total_pages;
+          currentPage += 1;
+        } while (currentPage <= totalPages && currentPage <= maxPages);
+        setAssetOptions(items);
+      } catch (err) {
+        console.error('Failed to load server options for filter', err);
+      }
+    };
+    fetchAssetOptions();
+  }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,6 +158,15 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
           : 'All'
       }`
     );
+    if (assetFilter) {
+      const selectedAsset = assetOptions.find((a) => String(a.id) === assetFilter);
+      const assetLabel = selectedAsset
+        ? selectedAsset.server_name || selectedAsset.ip_address || `Asset #${assetFilter}`
+        : `Asset #${assetFilter}`;
+      parts.push(`Affected Server: ${assetLabel}`);
+    } else {
+      parts.push('Affected Server: All');
+    }
     if (search.trim()) parts.push(`Search: "${search.trim()}"`);
     parts.push(`Sort: ${sortBy} (${sortOrder})`);
     return parts;
@@ -432,6 +473,25 @@ export const AlertsPage: React.FC<AlertsPageProps> = ({ onSelectAsset }) => {
               <option value="">All Detection Types</option>
               <option value="QUALYS_CONFIRMED">Qualys Confirmed</option>
               <option value="INVENTORY_PROACTIVE">Proactive Pre-Scan</option>
+            </select>
+
+            {/* Affected Server Filter */}
+            <select
+              value={assetFilter}
+              onChange={(e) => {
+                setAssetFilter(e.target.value);
+                setPage(1);
+              }}
+              className="bg-slate-950 border border-surfaceBorder rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 cursor-pointer max-w-[220px]"
+              title="Filter alerts by the affected server"
+            >
+              <option value="">All Affected Servers</option>
+              {assetOptions.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.server_name || a.ip_address || `Asset #${a.id}`}
+                  {a.server_name && a.ip_address ? ` (${a.ip_address})` : ''}
+                </option>
+              ))}
             </select>
 
             <button

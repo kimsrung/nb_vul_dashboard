@@ -48,6 +48,38 @@ class TestAlertsCenter:
             assert item["match_type"] == "INVENTORY_PROACTIVE"
 
     @pytest.mark.asyncio
+    async def test_alerts_filtering_by_affected_asset(self, client: AsyncClient, admin_headers: dict):
+        """asset_id must narrow results to alerts that actually affect that server."""
+        all_res = await client.get("/api/v1/alerts?page=1&page_size=100", headers=admin_headers)
+        assert all_res.status_code == 200
+        alerts = all_res.json()["items"]
+        if not alerts:
+            pytest.skip("No alerts present to test asset filtering")
+
+        # Pick an asset id from an alert that has affected servers
+        target = next(
+            (srv["asset_id"] for a in alerts for srv in a["affected_assets"] if srv.get("asset_id")),
+            None,
+        )
+        if target is None:
+            pytest.skip("No affected assets present to test asset filtering")
+
+        filtered_res = await client.get(
+            f"/api/v1/alerts?asset_id={target}", headers=admin_headers
+        )
+        assert filtered_res.status_code == 200
+        filtered = filtered_res.json()
+        assert filtered["total"] > 0
+        for item in filtered["items"]:
+            assert any(srv.get("asset_id") == target for srv in item["affected_assets"])
+
+        # An asset id that affects nothing yields zero results
+        empty_res = await client.get("/api/v1/alerts?asset_id=999999", headers=admin_headers)
+        assert empty_res.status_code == 200
+        assert empty_res.json()["total"] == 0
+        assert empty_res.json()["items"] == []
+
+    @pytest.mark.asyncio
     async def test_resolve_and_reopen_alert(self, client: AsyncClient, admin_headers: dict):
         # Find first alert
         list_res = await client.get("/api/v1/alerts?page=1&page_size=1", headers=admin_headers)
